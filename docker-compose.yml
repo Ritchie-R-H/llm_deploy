@@ -1,0 +1,39 @@
+services:
+  llm:
+    build: ./lmdeploy
+    container_name: lmdeploy
+    ports:
+      - "8000:8000"
+    environment:
+      BASE_MODEL: "/models/merged_model"
+      ADAPTERS: ""              # 重要：不再挂 LoRA 适配器（我们已离线合并）
+      PORT: "8000"
+    volumes:
+      - ./merged_model:/models/merged_model:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/v1/models"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - capabilities: ["gpu"]
+
+  api:
+    build: ./api
+    container_name: chat-api
+    ports:
+      - "8080:8080"
+    environment:
+      LMDEPLOY_BASE: "http://llm:8000/v1"
+      LMDEPLOY_MODEL: "/models/merged_model"   # 用合并后的模型
+      MAX_TOKENS: "512"
+      TEMP: "0.5"
+      TOP_P: "0.9"
+    depends_on:
+      llm:
+        condition: service_healthy
+    restart: unless-stopped
