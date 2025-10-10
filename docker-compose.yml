@@ -5,14 +5,13 @@ services:
     ports:
       - "8000:8000"
     environment:
-      BASE_MODEL: "/models/merged_model"
-      ADAPTERS: ""              # 重要：不再挂 LoRA 适配器（我们已离线合并）
+      BASE_MODEL: "/models/merged_model"   # 使用你已离线合并后的模型目录
       PORT: "8000"
     volumes:
       - ./merged_model:/models/merged_model:ro
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/v1/models"]
-      interval: 10s
+      test: ["CMD", "curl", "-sf", "http://localhost:8000/v1/models"]
+      interval: 15s
       timeout: 5s
       retries: 20
     restart: unless-stopped
@@ -28,8 +27,9 @@ services:
     ports:
       - "8080:8080"
     environment:
+      # API -> LMDeploy 的 OpenAI 兼容地址
       LMDEPLOY_BASE: "http://llm:8000/v1"
-      LMDEPLOY_MODEL: "/models/merged_model"   # 用合并后的模型
+      LMDEPLOY_MODEL: "/models/merged_model"
       MAX_TOKENS: "512"
       TEMP: "0.5"
       TOP_P: "0.9"
@@ -37,3 +37,10 @@ services:
       llm:
         condition: service_healthy
     restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./api/li_storage:/app/li_storage       # 挂索引（持久化）
+      - ./api/knowledge:/app/knowledge:ro
+      - ./api/templates:/app/templates:ro
+      - ./api/static:/app/static:ro

@@ -1,150 +1,128 @@
-# import torch
-# from transformers import (
-#     AutoModelForCausalLM, 
-#     AutoTokenizer
-# )
-# from peft import PeftModel, PeftConfig
-# import os
+# api/main.py
+from __future__ import annotations
+import os, json, time
+from typing import Optional, List, Dict, Any
+from fastapi import FastAPI, Request
+from fastapi.responses import Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+import httpx
 
-# os.environ['HF_HOME'] = os.path.join(os.getcwd(), '.cache')
+from memory import memory_store
+from chain_mixed import mixed_rag_answer
+from chain import ChatMemoryStore
 
-# def load_fine_tuned_model(peft_model_path=None, base_model_name="Qwen/Qwen2.5-1.5B-Instruct"):
-#     """
-#     从checkpoint加载微调后的模型，如果peft_model_path为None则加载原始模型
-#     """
-#     # 加载基础模型
-#     print(f"Loading base model: {base_model_name}")
-#     model = AutoModelForCausalLM.from_pretrained(
-#         base_model_name, 
-#         cache_dir="./.cache",
-#         torch_dtype=torch.float16,
-#         device_map="auto"
-#     )
-    
-#     # 如果提供了peft_model_path，则加载LoRA适配器
-#     if peft_model_path is not None:
-#         print(f"Loading LoRA adapter from: {peft_model_path}")
-#         model = PeftModel.from_pretrained(model, peft_model_path)
-#     else:
-#         print("No LoRA adapter provided, using base model only")
-    
-#     # 加载tokenizer
-#     tokenizer = AutoTokenizer.from_pretrained(base_model_name, cache_dir="./.cache")
-    
-#     if tokenizer.pad_token is None:
-#         tokenizer.pad_token = tokenizer.eos_token
-    
-#     return model, tokenizer
-
-# def format_prompt(system_message, user_input):
-#     """
-#     格式化输入提示，与训练时的格式一致
-#     """
-#     prompt = f"### System: {system_message} \n\n ### Instruction: 这是你要回答的问题: {user_input} \n\n \
-#     ### Response:"
-#     return prompt
-
-# def generate_response(model, tokenizer, prompt, max_length=512, temperature=0.5, top_p=0.9):
-#     """
-#     生成模型回复
-#     """
-#     # 编码输入
-#     inputs = tokenizer(prompt, return_tensors="pt", truncation=True, max_length=max_length)
-    
-#     # 将输入移动到模型所在的设备
-#     inputs = {k: v.to(model.device) for k, v in inputs.items()}
-    
-#     # 生成回复
-#     with torch.no_grad():
-#         outputs = model.generate(
-#             **inputs,
-#             max_length=max_length,
-#             temperature=temperature,
-#             top_p=top_p,
-#             do_sample=True,
-#             pad_token_id=tokenizer.pad_token_id,
-#             eos_token_id=tokenizer.eos_token_id,
-#             repetition_penalty=1.1
-#         )
-    
-#     # 解码回复
-#     response = tokenizer.decode(outputs[0], skip_special_tokens=True)
-    
-#     # 提取生成的回复部分（去掉原始prompt）
-#     generated_text = response[len(prompt):].strip()
-    
-#     return generated_text, response
-
-
-# peft_model_path = "lora/checkpoint-12533"  # 修改为你的checkpoint路径
-# base_model_name = "Qwen/Qwen2.5-1.5B-Instruct"  # 基础模型名称
-
-# print("正在加载模型...")
-# model, tokenizer = load_fine_tuned_model(peft_model_path, base_model_name)
-# print("模型加载完成!")
-
-# text_input = "关于法条关系，下列选项是正确的(不考虑数额)? 即使认为盗窃与诈骗是对立关系，一行为针对同一具体对象(同一具体结果)也完全可能同时触犯盗窃罪与诈骗罪"
-
-# # 系统提示（与训练时一致）
-# system_message = "扮演一名中国的法律考试助手，根据用户的问题给出恰当的答案，在必要的时候给出参考法条。"
-
-# user_input = "以下说法是否正确: "
-
-# user_input += f"{text_input}"
-
-# user_input += "请给出详细的推理过程之后再给出答案。"
-
-# prompt = format_prompt(system_message, user_input)
-
-# response, origin_response = generate_response(model, tokenizer, prompt)
-# print(f"\n助手回答: {response}")
-
-
-import os, httpx
-from fastapi import FastAPI
-from pydantic import BaseModel
-from typing import Optional, List
-
-LMDEPLOY_BASE = os.getenv("LMDEPLOY_BASE", "http://llm:8000/v1")
-LMDEPLOY_MODEL = os.getenv("LMDEPLOY_MODEL", "mylora")  # 走 LoRA 版本
-MAX_TOKENS = int(os.getenv("MAX_TOKENS", "512"))
+LMDEPLOY_BASE  = os.getenv("LMDEPLOY_BASE", "http://llm:8000/v1")
+LMDEPLOY_MODEL = os.getenv("LMDEPLOY_MODEL", "/models/merged_model")
 TEMP = float(os.getenv("TEMP", "0.5"))
 TOP_P = float(os.getenv("TOP_P", "0.9"))
+MAX_TOKENS = int(os.getenv("MAX_TOKENS", "512"))
 
-app = FastAPI(title="Simple Chatbot API")
+app = FastAPI()
+templates = Jinja2Templates(directory="templates")
+app.mount("/static", StaticFiles(directory="static"), name="static")
+memory_store = ChatMemoryStore()
 
-def format_prompt(system_message: str, user_input: str) -> str:
-    # 可按你训练时的格式再调整
-    return (
-        f"### System: {system_message}\n\n"
-        f"### Instruction: 这是你要回答的问题: {user_input}\n\n"
-        f"### Response:"
+# 页面
+@app.get("/")
+def home(request: Request):
+    return templates.TemplateResponse(
+        "index.html",
+        {"request": request, "v": int(time.time())}
     )
 
-class ChatIn(BaseModel):
-    query: str
-    system: Optional[str] = "你是一名严谨的中文法律学习助手，回答要准确、简洁，如信息不足请说明。"
-    history: Optional[List[dict]] = None  # OpenAI 样式 [{"role":"user","content":"..."}]
-
+# 普通对话
 @app.post("/api/chat")
-async def chat(body: ChatIn):
-    prompt = format_prompt(body.system, body.query)
-    messages = [{"role": "user", "content": prompt}]
-    if body.history:
-        messages = body.history + messages
+async def chat(request: Request):
+    payload = await request.json()
+    query: str = payload.get("query", "").strip()
+    session_id: str = payload.get("session_id", "default")
 
-    async with httpx.AsyncClient(timeout=600) as client:
-        r = await client.post(
-            f"{LMDEPLOY_BASE}/chat/completions",
-            json={
-                "model": LMDEPLOY_MODEL,
-                "messages": messages,
-                "max_tokens": MAX_TOKENS,
-                "temperature": TEMP,
-                "top_p": TOP_P,
-                "stream": False
-            }
-        )
-        r.raise_for_status()
-        data = r.json()
-    return {"answer": data["choices"][0]["message"]["content"]}
+    if not query:
+        return {"answer": "", "conversation": memory_store.history_as_admin_user_lines(session_id)}
+
+    memory_store.add_user(session_id, query)
+    messages = memory_store.history_as_openai_messages(session_id)
+
+    body = {
+        "model": LMDEPLOY_MODEL,
+        "messages": messages,
+        "temperature": TEMP,
+        "top_p": TOP_P,
+        "max_tokens": MAX_TOKENS,
+    }
+    async with httpx.AsyncClient(timeout=120) as client:
+        resp = await client.post(f"{LMDEPLOY_BASE}/chat/completions", json=body)
+        resp.raise_for_status()
+        data = resp.json()
+
+    try:
+        answer = data["choices"][0]["message"]["content"]
+    except Exception:
+        answer = json.dumps(data, ensure_ascii=False)
+
+    memory_store.add_ai(session_id, answer)
+    return {"answer": answer, "conversation": memory_store.history_as_admin_user_lines(session_id)}
+
+# RAG（如果你用得到）
+@app.post("/api/chat_rag")
+async def chat_rag(request: Request):
+    body = await request.json()
+    query = body.get("query", "").strip()
+    session_id = body.get("session_id", "default")
+    k = int(body.get("k", 4))
+
+    if not query:
+        return {"answer": "", "sources": [], "conversation": memory_store.history_as_admin_user_lines(session_id)}
+
+    memory_store.add_user(session_id, query)
+    history_msgs = memory_store.history_as_openai_messages(session_id)
+    result = await mixed_rag_answer(query, k=k, history_msgs=history_msgs)
+    answer = result.get("answer", "")
+    sources = result.get("sources", [])
+    memory_store.add_ai(session_id, answer)
+
+    return {
+        "answer": answer,
+        "sources": sources,
+        "conversation": memory_store.history_as_admin_user_lines(session_id)
+    }
+
+# —— RAG（原始 JSON，适合调试 / 保存 result.json）——
+@app.post("/api/chat_rag_raw")
+async def chat_rag_raw(request: Request):
+    payload = await request.json()
+    query: str = payload.get("query", "").strip()
+    session_id: str = payload.get("session_id", "default")
+    k: int = int(payload.get("k", 3))
+
+    if query:
+        memory_store.add_user(session_id, query)
+
+    history_msgs = memory_store.history_as_openai_messages(session_id)
+    result = await mixed_rag_answer(query, k=k, history_msgs=history_msgs)
+    answer = result["answer"]
+    memory_store.add_ai(session_id, answer)
+
+    admin_lines = memory_store.history_as_admin_user_lines(session_id)
+    obj = {
+        "answer": answer,
+        "sources": result.get("sources", []),
+        "conversation": admin_lines,
+    }
+
+    # 关键：漂亮打印 + UTF-8
+    pretty = json.dumps(obj, ensure_ascii=False, indent=2)
+    return Response(content=pretty, media_type="application/json; charset=utf-8")
+
+# —— 清空记忆 ——（前端按钮与 PowerShell 都用它）
+@app.post("/api/clear")
+async def api_clear(request: Request):
+    payload = await request.json()
+    session_id: str = payload.get("session_id", "default")
+    memory_store.clear(session_id)
+    return {"ok": True, "session_id": session_id}
+
+@app.get("/api/history")
+async def get_history(session_id: str = "default"):
+    return {"session_id": session_id, "conversation": memory_store.history_as_admin_user_lines(session_id)}

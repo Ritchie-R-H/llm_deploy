@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <title>最简 Chatbot</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <!-- 小图标（可放一个随便的 ico 到 static 目录，404 也不会影响功能） -->
+  <link rel="icon" href="{{ url_for('static', path='favicon.ico') }}">
+
+  <!-- 强制刷新缓存：后端会注入 ?v=时间戳 -->
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}?v={{ v }}">
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="brand">🤖 Chatbot</div>
+      <div class="actions">
+        <button id="clear-btn" class="btn danger">🧹 清空对话</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <div id="chat-box" class="chat-box"></div>
+
+      <div class="input-area">
+        <input id="user-input" type="text" placeholder="在这里输入你的问题…" />
+        <button id="send-btn" class="btn primary">发送</button>
+      </div>
+    </main>
+  </div>
+
+  <script src="{{ url_for('static', path='app.js') }}?v={{ v }}"></script>
+</body>
+</html>
